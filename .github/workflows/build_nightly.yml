@@ -118,6 +118,13 @@ jobs:
         if-no-files-found: error
         retention-days: 30
 
+    - name: Delete release if exist then create release
+      env:
+         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+         gh release view "nightly" && gh release delete "nightly" -y --cleanup-tag
+         gh release create "nightly" "delta-*.apk" -p -t "Delta Nightly"
+
     - name: Upload APK to VPS
       uses: appleboy/scp-action@v1.0.0
       with:

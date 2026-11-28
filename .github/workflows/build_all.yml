@@ -215,6 +215,17 @@ jobs:
         if-no-files-found: error
         retention-days: 30
 
+    - name: Upload FOSS APK to VPS
+      uses: appleboy/scp-action@v1.0.0
+      with:
+        host: ${{ secrets.VPS_HOST }}
+        port: ${{ secrets.VPS_PORT }}
+        username: ${{ secrets.VPS_USERNAME }}
+        key: ${{ secrets.VPS_SSH_KEY }}
+        passphrase: ${{ secrets.VPS_PASSPHRASE }}
+        source: delta-foss-${{ env.version }}.apk
+        target: ${{ secrets.VPS_TARGET }}
+
     - name: Push pre-release changes
       uses: ad-m/github-push-action@master
       with:
