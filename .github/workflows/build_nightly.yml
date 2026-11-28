@@ -89,7 +89,7 @@ jobs:
       env:
         VERSION_CODE: ${{ env.version_code }}
       run: |
-        bash gradlew assembleNightly
+        bash gradlew --build-cache assembleNightly
 
     - name: Move unsigned builds
       run: |
