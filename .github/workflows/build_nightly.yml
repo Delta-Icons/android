@@ -85,6 +85,16 @@ jobs:
             echo 'No release tag or changed files found, skip optimizing'
         fi
 
+    - name: Commit changes
+      run: |
+        git add \
+          app/build.gradle \
+          app/src/ \
+          contribs/ \
+          metadata/ \
+          resources/vectors/
+        git commit -m 'Release: ${{ env.version }}' --author "${{ env.coauthor }}"
+
     - name: Build APK
       env:
         VERSION_CODE: ${{ env.version_code }}
@@ -123,7 +133,7 @@ jobs:
          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
          gh release view "nightly" && gh release delete "nightly" -y --cleanup-tag
-         gh release create "nightly" "delta-*.apk" -p -t "Delta Nightly"
+         gh release create "nightly" "delta-*.apk" -p -t "Delta Nightly" --generate-notes
 
     - name: Upload APK to VPS
       uses: appleboy/scp-action@v1.0.0
