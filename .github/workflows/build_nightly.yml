@@ -88,6 +88,7 @@ jobs:
     - name: Build APK
       env:
         VERSION_CODE: ${{ env.version_code }}
+        VERSION_NAME: ${{ env.version_name }}
       run: |
         bash gradlew --build-cache assembleNightly
 
@@ -120,10 +121,10 @@ jobs:
     - name: Upload APK to VPS
       uses: appleboy/scp-action@v1.0.0
       with:
-        host: ${{ secrets.HOST }}
-        port: ${{ secrets.PORT }}
-        username: ${{ secrets.USERNAME }}
-        key: ${{ secrets.SSH_KEY }}
-        passphrase: ${{ secrets.PASSPHRASE }}
+        host: ${{ secrets.VPS_HOST }}
+        port: ${{ secrets.VPS_PORT }}
+        username: ${{ secrets.VPS_USERNAME }}
+        key: ${{ secrets.VPS_SSH_KEY }}
+        passphrase: ${{ secrets.VPS_PASSPHRASE }}
         source: delta-*.apk
-        target: ${{ secrets.TARGET }}
+        target: ${{ secrets.VPS_TARGET }}
