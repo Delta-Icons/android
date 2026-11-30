@@ -1,0 +1,395 @@
+name: Builder
+run-name: build ${{ inputs.mode || 'foss' }} @ ${{ github.sha }}
+
+concurrency:
+  group: delta
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build Type
+        type: choice
+        options:
+          - foss
+          - fossdc
+          - nightly
+          - release
+        default: foss
+      release:
+        description: '[release] Version Bump'
+        type: choice
+        options:
+          - beta
+          - promote
+          - patch
+          - minor
+          - major
+        default: beta
+      changelog:
+        description: '[release] Changelog in b64'
+      publish:
+        description: '[release] Publish'
+        type: boolean
+        default: false
+
+
+env:
+  FORCE_COLOR: 1
+  PYTHONUNBUFFERED: 1
+  BUILD_MODE: ${{ inputs.mode || 'foss' }}
+  organization: Delta-Icons
+  website_repo: Delta-Icons/delta-icons.github.io
+  package_name: website.leifs.delta
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-26.04
+    outputs:
+      organization: ${{ env.organization }}
+      foss_dev_keystore: ${{ steps.foss_test_key.outputs.base64 }}
+      diff_id: ${{ steps.upload_diff.outputs.artifact-id }}
+      mode: ${{ steps.config.outputs.mode }}
+      publish: ${{ steps.config.outputs.publish }}
+      release: ${{ steps.config.outputs.release }}
+      matrix: ${{ steps.config.outputs.matrix }}
+      prepared_sha: ${{ steps.snapshot.outputs.sha }}
+      due_on: ${{ steps.config.outputs.due_on }}
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_next: ${{ steps.version.outputs.version_next }}
+      is_beta: ${{ steps.version.outputs.is_beta }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: ${{ startsWith(env.BUILD_MODE, 'foss') && '1' || '0' }}
+
+    - name: Load FOSS test signing key
+      id: foss_test_key
+      if: startsWith(env.BUILD_MODE, 'foss') && env.HAS_SIGNING_KEY == 'false'
+      env:
+        HAS_SIGNING_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      run: echo "base64=$(base64 -w0 resources/scripts/ci/foss-dev.p12)" >> "$GITHUB_OUTPUT"
+
+    - name: Configure build
+      id: config
+      env:
+        PUBLISH: ${{ inputs.publish }}
+        RELEASE: ${{ inputs.release || 'beta' }}
+      run: python3 resources/scripts/ci/build.py configure
+
+    - name: Setup Python
+      uses: actions/setup-python@v7.1.0
+      with:
+        python-version: '3.13'
+        cache: pip
+        cache-dependency-path: resources/scripts/requirements.txt
+
+    - name: Install Python dependencies
+      run: pip install -r resources/scripts/requirements.txt
+
+    - name: Validate build pipeline
+      run: python -m unittest discover -s resources/scripts/tests -v
+
+    - name: Install image optimizer
+      if: env.BUILD_MODE == 'nightly' || env.BUILD_MODE == 'release'
+      uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+      with:
+        packages: optipng
+        version: '1.0'
+
+    - name: Set version
+      id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE: ${{ steps.config.outputs.release }}
+      run: python3 resources/scripts/ci/build.py version
+
+    - name: Prepare icons
+      run: python3 resources/scripts/ci/build.py icons
+
+    - name: Optimize changed images
+      if: env.BUILD_MODE == 'nightly' || env.BUILD_MODE == 'release'
+      run: python3 resources/scripts/ci/build.py optimize
+
+    - name: Create changelog
+      if: env.BUILD_MODE != 'nightly'
+      env:
+        RELEASE: ${{ steps.config.outputs.release }}
+        CHANGELOG: ${{ inputs.changelog }}
+      run: python3 resources/scripts/ci/build.py changelog
+
+    - name: Create source snapshot
+      id: snapshot
+      run: python3 resources/scripts/ci/build.py snapshot
+
+    - name: Upload diff
+      id: upload_diff
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: diff
+        path: ${{ runner.temp }}/diff/
+        if-no-files-found: error
+        retention-days: 1
+        compression-level: 0
+
+  build:
+    name: 'Build: ${{ matrix.label }}'
+    needs: prepare
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+      VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+      FLAVOR: ${{ matrix.flavor }}
+      LABEL: ${{ matrix.label }}
+      VERSION: ${{ needs.prepare.outputs.mode == 'nightly' && needs.prepare.outputs.version_code || needs.prepare.outputs.version }}
+    steps:
+    - name: Checkout base sources
+      uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.sha }}
+
+    - name: Download diff
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: diff
+        path: ${{ runner.temp }}/diff
+
+    - name: Restore source snapshot
+      env:
+        PREPARED_SHA: ${{ needs.prepare.outputs.prepared_sha }}
+      run: python3 resources/scripts/ci/build.py restore
+
+    - name: Setup Java
+      uses: actions/setup-java@v6.3.0
+      with:
+        distribution: temurin
+        java-version: 18
+        problem-matcher: true
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v5.0.2
+      with:
+        add-job-summary: never
+
+    - name: Preparing Flavor
+      if: matrix.flavor == 'fossdc'
+      uses: ./.github/actions/prepare-flavor
+
+    - name: Build release outputs
+      run: python3 resources/scripts/ci/build.py build
+
+    - name: Collect unsigned outputs
+      run: python3 resources/scripts/ci/build.py collect
+
+    - name: Sign outputs
+      uses: kevin-david/zipalign-sign-android-release@v2.0.2
+      with:
+        releaseDirectory: dist
+        alias: ${{ needs.prepare.outputs.foss_dev_keystore && 'android' || secrets.KEYSTORE_KEY_ALIAS }}
+        keyPassword: ${{ needs.prepare.outputs.foss_dev_keystore && 'android' || secrets.KEYSTORE_KEY_PASSWORD }}
+        keyStorePassword: ${{ needs.prepare.outputs.foss_dev_keystore && 'android' || secrets.KEYSTORE_PASSWORD }}
+        signingKeyBase64: ${{ needs.prepare.outputs.foss_dev_keystore || secrets.KEYSTORE_BASE64 }}
+
+    - name: Name signed outputs
+      run: python3 resources/scripts/ci/build.py rename
+
+    - name: Upload build outputs
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: delta-${{ matrix.label }}-${{ env.VERSION }}
+        path: dist/
+        if-no-files-found: error
+        retention-days: ${{ needs.prepare.outputs.mode == 'release' && 30 || 10 }}
+        compression-level: 0
+
+  upload_vps:
+    name: Upload to Server
+    needs: [prepare, build]
+    if: >-
+      github.repository_owner == needs.prepare.outputs.organization &&
+      (needs.prepare.outputs.mode == 'nightly' || needs.prepare.outputs.publish == 'true')
+    continue-on-error: true
+    runs-on: ubuntu-slim
+    env:
+      ARTIFACT: ${{ needs.prepare.outputs.mode == 'nightly' && format('delta-nightly-{0}', needs.prepare.outputs.version_code) || format('delta-foss-{0}', needs.prepare.outputs.version) }}
+    steps:
+    - name: Download signed APK
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ env.ARTIFACT }}
+
+    - name: Upload APK
+      uses: appleboy/scp-action@v1.0.0
+      with:
+        host: ${{ secrets.VPS_HOST }}
+        port: ${{ secrets.VPS_PORT }}
+        username: ${{ secrets.VPS_USERNAME }}
+        key: ${{ secrets.VPS_SSH_KEY }}
+        passphrase: ${{ secrets.VPS_PASSPHRASE }}
+        source: ${{ env.ARTIFACT }}.apk
+        target: ${{ secrets.VPS_TARGET }}
+
+  publish:
+    name: Publish
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true' || needs.prepare.outputs.mode == 'nightly'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    env:
+      token: ${{ secrets.PA_TOKEN || github.token }}
+      RELEASE: ${{ needs.prepare.outputs.release }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+    - name: Checkout base sources
+      uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        token: ${{ env.token }}
+        sparse-checkout: ${{ needs.prepare.outputs.mode == 'nightly' && 'resources/scripts/ci' || '' }}
+
+    - name: Download diff
+      if: needs.prepare.outputs.publish == 'true'
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: diff
+        path: ${{ runner.temp }}/diff
+
+    - name: Restore release commit
+      if: needs.prepare.outputs.publish == 'true'
+      env:
+        PREPARED_SHA: ${{ needs.prepare.outputs.prepared_sha }}
+      run: python3 resources/scripts/ci/build.py restore-release
+
+    - name: Download build outputs
+      uses: actions/download-artifact@v8.0.2
+      with:
+        pattern: delta-*
+        merge-multiple: true
+
+    - name: Publish nightly GitHub release
+      if: needs.prepare.outputs.mode == 'nightly'
+      env:
+        GH_TOKEN: ${{ env.token }}
+        VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        SOURCE_SHA: ${{ github.sha }}
+      run: python3 resources/scripts/ci/build.py publish-nightly
+
+    - name: Push release commit
+      if: needs.prepare.outputs.publish == 'true'
+      run: python3 resources/scripts/ci/build.py push-release
+
+    - name: Create GitHub release
+      if: needs.prepare.outputs.publish == 'true'
+      uses: softprops/action-gh-release@v3.0.4
+      with:
+        prerelease: ${{ needs.prepare.outputs.is_beta }}
+        files: delta-*.apk
+        name: ${{ env.VERSION }}
+        tag_name: ${{ env.VERSION }}
+        target_commitish: ${{ needs.prepare.outputs.prepared_sha }}
+        body_path: ${{ runner.temp }}/diff/changelog/whatsnew-en-US
+
+    - name: Cleanup released icons
+      if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.release != 'beta'
+      run: python3 resources/scripts/ci/build.py cleanup
+
+    - name: Upload AAB to Google Play beta channel
+      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization
+      uses: r0adkll/upload-google-play@v1.1.5
+      with:
+        track: beta
+        status: completed
+        releaseFiles: delta-gplay-${{ env.VERSION }}.aab
+        serviceAccountJsonPlainText: ${{ secrets.SERVICE_ACCOUNT }}
+        packageName: ${{ env.package_name }}
+        mappingFile: mapping/playRelease/mapping.txt
+        whatsNewDirectory: ${{ runner.temp }}/diff/changelog
+        inAppUpdatePriority: 5
+
+    - name: Update requests
+      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization
+      uses: benc-uk/workflow-dispatch@v1.3.3
+      with:
+        repo: ${{ github.repository }}
+        workflow: update_requests.yml
+        token: ${{ env.token }}
+
+    - name: Promote Google Play beta to production
+      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      uses: kevin-david/promote-play-release@v1.2.0
+      with:
+        service-account-json-raw: ${{ secrets.SERVICE_ACCOUNT }}
+        package-name: ${{ env.package_name }}
+        inapp-update-priority: 5
+        user-fraction: 1.0
+
+    - name: Update website
+      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      uses: benc-uk/workflow-dispatch@v1.3.3
+      with:
+        token: ${{ env.token }}
+        repo: ${{ env.website_repo }}
+        workflow: deploy.yml
+
+    - name: Close current milestone
+      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      uses: oinume/create-scheduled-milestone-action@v1.3.1
+      continue-on-error: true
+      with:
+        title: ${{ needs.prepare.outputs.version_name }}
+        state: closed
+      env:
+        GITHUB_TOKEN: ${{ env.token }}
+
+    - name: Open new milestone
+      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      uses: oinume/create-scheduled-milestone-action@v1.3.1
+      continue-on-error: true
+      with:
+        title: ${{ needs.prepare.outputs.version_next }}
+        state: open
+        due_on: ${{ needs.prepare.outputs.due_on }}
+      env:
+        GITHUB_TOKEN: ${{ env.token }}
+
+  cleanup:
+    name: Cleanup
+    needs: [prepare, build, publish, upload_vps]
+    if: >-
+      !cancelled() && needs.prepare.outputs.diff_id != '' && needs.build.result == 'success' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-slim
+    continue-on-error: true
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - name: Delete release build artifacts
+      if: needs.prepare.outputs.mode == 'release'
+      run: |
+        ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+          --jq '.artifacts[] | select(.name | startswith("delta-")) | .id')
+        for id in $ids; do
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+        done
+
+    - name: Delete diff
+      env:
+        DIFF_ID: ${{ needs.prepare.outputs.diff_id }}
+      run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$DIFF_ID"

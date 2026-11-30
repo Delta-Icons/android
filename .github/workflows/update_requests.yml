@@ -1,4 +1,4 @@
-name: Update Requests
+name: Requests Updater
 run-name: requests @ ${{ github.sha }}
 
 concurrency:
@@ -16,7 +16,7 @@ env:
 jobs:
   update:
     name: Update Requests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: resources/scripts

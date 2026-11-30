@@ -1,0 +1,14 @@
+services:
+  delta-build:
+    container_name: delta-build
+    build:
+      context: .
+      target: builder
+    platform: linux/amd64
+    volumes:
+      - .:/src:ro
+      - gradle-cache:/gradle-cache
+      - ./out:/out
+
+volumes:
+  gradle-cache:
