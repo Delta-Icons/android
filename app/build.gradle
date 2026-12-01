@@ -1,7 +1,7 @@
 apply plugin: 'com.android.application'
 
-def buildNumber = (System.getenv("BUILD_NUMBER") ?: "0").toInteger()
-def versionCodeNightly = 200000 * 1000 + buildNumber //update manually every major version until i find a solution
+def dockerCode = providers.gradleProperty('dockerVersionCode').orNull
+def versionNameNightly = System.getenv("VERSION_NAME") ?: "nightly"
 
 android {
     compileSdk = rootProject.ext.CompileSdk
@@ -16,7 +16,7 @@ android {
 		applicationId "website.leifs.delta"
 		minSdkVersion rootProject.ext.MinSdk
 		targetSdkVersion rootProject.ext.TargetSdk
-		versionCode 222002
+		versionCode 22220200
 		versionName "2.22.0-beta.2"
 		multiDexEnabled true
 
@@ -29,6 +29,15 @@ android {
 	bundle {
 		language {
 			enableSplit false
+		}
+	}
+
+	if (dockerCode != null) {
+		signingConfigs.debug {
+			storeFile rootProject.file('resources/scripts/ci/foss-dev.p12')
+			storePassword 'android'
+			keyAlias 'android'
+			keyPassword 'android'
 		}
 	}
 
@@ -49,6 +58,10 @@ android {
 		foss {
 			dimension "variant"
 			applicationIdSuffix '.foss'
+			if (dockerCode != null) {
+				versionCode = dockerCode.toInteger()
+				signingConfig signingConfigs.debug
+			}
 			resValue "string", "app_name", "Delta"
 			matchingFallbacks = ["foss"]
 		}
@@ -63,7 +76,8 @@ android {
 			applicationIdSuffix '.nightly'
 			resValue "string", "app_name", "Delta"
 			matchingFallbacks = ["nightly"]
-			versionCode = versionCodeNightly
+			versionCode = System.getenv("VERSION_CODE")?.toInteger() ?: (android.defaultConfig.versionCode + 1)
+			versionName = versionNameNightly
 		}
 	}
 

@@ -65,7 +65,7 @@ def count_icons(input=path, category=cat_all, write=False, list_cats=False):
             count += len(element)
 
         if write:
-            for type in ['play', 'foss']:
+            for type in ['play', 'foss', 'nightly']:
                 java_path = join(paths['root'], f'app/src/{type}/java/website/leifs/delta/applications/CandyBar.java')
                 with open(java_path, 'r+') as file:
                     content = file.read().rstrip()

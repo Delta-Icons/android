@@ -4,19 +4,18 @@ from argparse import ArgumentParser
 from re import compile, search, IGNORECASE
 
 from base64 import urlsafe_b64decode
-from copy import deepcopy
 from datetime import datetime
-from hashlib import sha1
+from hashlib import sha1, sha256
+from imaplib import IMAP4_SSL
 from io import BytesIO
-from os import listdir, mkdir
-from os.path import exists, isfile, join, relpath
-from sys import argv
+from os import environ
+from pathlib import Path
+from os.path import relpath
 from zipfile import ZipFile
 from xmltodict import parse as xmlparse
 
 from html2text import HTML2Text
 from mailparser import parse_from_bytes
-from redbox import EmailBox as redbox
 
 from shared import paths, stores
 from process_requests import read, write
@@ -48,16 +47,16 @@ def create_parser():
                         default=PORT)
     parser.add_argument('--user',
                         dest='username',
-                        help='IMAP username',
-                        required='-d' in argv)
+                        help='IMAP username (defaults to EMAIL_ADDRESS)',
+                        default=environ.get('EMAIL_ADDRESS'))
     parser.add_argument('--pass',
                         dest='password',
-                        help='IMAP password',
-                        required='-d' in argv)
+                        help='IMAP password (defaults to EMAIL_PASSWORD)',
+                        default=environ.get('EMAIL_PASSWORD'))
     parser.add_argument('--remote',
                         dest='remote',
                         help=f"remote email folder to parse (default: '{REMOTE}')",
-                        default='Requests')
+                        default=environ.get('EMAIL_FOLDER') or REMOTE)
     parser.add_argument('--unread',
                         dest='unread',
                         help='keep emails unread in remote folder',
@@ -70,149 +69,140 @@ def create_parser():
                         dest='parse',
                         help='parse dumped emails',
                         action='store_true')
+    parser.add_argument('--receipts', type=Path, help='file of previously processed IMAP message IDs')
+    parser.add_argument('--acknowledge', action='store_true', help='mark committed receipts as read')
     return parser
 
-def dump_emails(
-        host=HOST,
-        port=PORT,
-        username=None,
-        password=None,
-        local=LOCAL,
-        remote=REMOTE,
-    ):
 
+def checked(response):
+    status, data = response
+    if status != 'OK':
+        raise RuntimeError(f'IMAP operation failed ({status})')
+    return data
+
+
+def dump_emails(host=HOST, port=PORT, username=None, password=None, local=LOCAL,
+                remote=REMOTE, unread=False, receipts=(), acknowledge=False):
     if not username or not password:
-        print('username/password cannot be None')
-        exit(1)
+        raise ValueError('IMAP username and password are required')
 
-    mail = redbox(
-        host=host,
-        port=port,
-        username=username,
-        password=password,
-    )
+    files = []
+    folder = Path(local)
+    if not acknowledge:
+        folder.mkdir(parents=True, exist_ok=True)
+    with IMAP4_SSL(host, int(port)) as mail:
+        mail.login(username, password)
+        mailbox = '"' + remote.replace('\\', '\\\\').replace('"', '\\"') + '"'
+        checked(mail.select(mailbox, readonly=unread and not acknowledge))
+        validity = mail.response('UIDVALIDITY')[1][0]
+        if not validity or not validity.isdigit():
+            raise RuntimeError('IMAP server did not return UIDVALIDITY')
+        namespace = '\0'.join((host, str(port), username, remote, validity.decode())).encode()
+        uids = checked(mail.uid('SEARCH', None, 'UNSEEN'))[0].split()
+        for uid in uids:
+            receipt = sha256(namespace + b'\0' + uid).hexdigest()
+            if receipt in receipts:
+                if acknowledge:
+                    checked(mail.uid('STORE', uid, '+FLAGS.SILENT', r'(\Seen)'))
+                continue
+            if acknowledge:
+                continue
+            data = checked(mail.uid('FETCH', uid, '(BODY.PEEK[])'))
+            body = next((part[1] for part in data if isinstance(part, tuple)), None)
+            if body is None:
+                raise RuntimeError('IMAP message disappeared during fetch')
+            path = folder / f'{receipt}.eml'
+            path.write_bytes(body)
+            files.append(path)
+            if not unread:
+                checked(mail.uid('STORE', uid, '+FLAGS.SILENT', r'(\Seen)'))
+    return files
 
-    messages = mail[args.remote].search(unseen=True)
-    date_now = datetime.today().strftime('%Y-%m-%d %H:%M:%S')
 
-    if len(messages) > 0:
-        print(f'[{date_now}] Found {len(messages)} emails')
+def parse_request(raw):
+    mail = parse_from_bytes(raw)
+    sender = mail.from_[0][1]
+    date = mail.date.replace(tzinfo=None)
+    pattern = compile(r'[a-zA-Z0-9._]+/[a-zA-Z0-9._$]+')
+    if mail.attachments:
+        payload = urlsafe_b64decode(mail.attachments[0]['payload'])
+        with ZipFile(BytesIO(payload)) as archive:
+            xml = xmlparse(archive.read('appfilter.xml'), process_comments=True)['resources']
+        component = search(r'ComponentInfo\{([^}]+)\}', xml['item']['@component'], IGNORECASE)
+        if not component or not pattern.fullmatch(component[1]):
+            raise ValueError('Invalid component')
+        compinfo = component[1]
+        name = xml.get('#comment') or compinfo.split('/')[0]
     else:
-        print(f'[{date_now}] No new requests!')
-        exit(0)
-
-    if not exists(args.local):
-        mkdir(args.local)
-
-    for index, message in enumerate(messages, 1):
-        try:
-            output = join(args.local, f'{index}.eml')
-            date = message.date.strftime('%Y-%m-%d %H:%M:%S')
-            with open(output, 'w', newline='') as file:
-                file.write(message.content)
-                print(f'[{date}] Saved to {index}.eml')
-        except Exception:
-            continue
-        finally:
-            if args.unread:
-                message.unread()
+        text = HTML2Text()
+        text.ignore_links = True
+        compinfo = next((word for word in text.handle(mail.body).split() if pattern.fullmatch(word)), None)
+        if not compinfo:
+            raise ValueError('Missing component')
+        name = compinfo.split('/')[0]
+    return sender, date, name, compinfo
 
 
-def parse_emails(local=LOCAL):
-
-    date_now = datetime.now()
-
-    requests_file = paths['requests']
+def parse_emails(local=LOCAL, files=None):
+    now = datetime.now()
+    requests = read(paths['requests'])
+    expired = [key for key, value in requests.items() if (now - value['reql']).days > REQUEST_LIFETIME]
+    for key in expired:
+        del requests[key]
 
     greedy_users = {}
-
-    requests_diff = read(requests_file)
-    requests = deepcopy(requests_diff)
-
-    html2text = HTML2Text()
-    html2text.ignore_links = True
-    pattern_ci = compile(r'^[a-zA-Z0-9._]+/[a-zA-Z0-9._$]')
-
-    def decode_zip(data):
-        decoded = urlsafe_b64decode(data.encode('UTF-8'))
-        return ZipFile(BytesIO(decoded))
-
-
-    for key, value in requests_diff.items():
-        insertion_date = value['reql']
-        delta = date_now - insertion_date
-        if delta.days > REQUEST_LIFETIME:
-            requests.pop(key)
-            print(f'[DEL] [{insertion_date}] {key}')
-
-
-    for file in listdir(local):
-        file = join(local, file)
-
-        if not file.endswith('.eml'): continue
-        if not isfile(file): continue
-
+    handled = set()
+    changed = bool(expired)
+    for path in files if files is not None else sorted(Path(local).glob('*.eml')):
+        raw = path.read_bytes()
         try:
-            with open(file, 'rb') as file:
-                mail = parse_from_bytes(file.read())
-
-                sender = mail.from_[0][1]
-
-                if sender in greedy_users:
-                    if greedy_users[sender] > GREEDY_COUNTER: continue
-
-                date = mail.date.replace(tzinfo=None)
-
-                if mail.attachments:
-                    attachments = decode_zip(mail.attachments[0]['payload'])
-                    xml = xmlparse(attachments.read('appfilter.xml'), process_comments=True)['resources']
-                    name = xml['#comment']
-                    compinfo = search('ComponentInfo{(.*)}', xml['item']['@component'], IGNORECASE).group(1)
-                else:
-                    body_plain = html2text.handle(mail.body).strip().split()
-                    compinfo = [*{*list(filter(lambda s: pattern_ci.search(s), body_plain))}][0]
-                
-                id = compinfo.split('/')[0]
-
-                if sender not in greedy_users: greedy_users[sender] = 1
-
-                if compinfo not in requests:
-                    requests[compinfo] = {
-                        'name': name,
-                        'reqt': 1,
-                        'reql': date,
-                        'hash': sha1(compinfo.encode()).hexdigest(),
-                        'urls': [url.format(id) for url in stores]
-                    }
-                    print(f'[NEW] [{date}] {compinfo}')
-                else:
-                    greedy_users[sender] += 1
-                    requests[compinfo]['reqt'] += 1
-                    if requests[compinfo]['reql'] < date:
-                        requests[compinfo]['reql'] = date
-                    print(f'[N++] [{date}] {compinfo}')
+            sender, date, name, compinfo = parse_request(raw)
         except Exception as error:
-            # print(file, error)
+            # Parser exceptions can contain private mail contents.
+            warning = '::warning::' if environ.get('GITHUB_ACTIONS') == 'true' else 'Warning: '
+            print(f'{warning}Skipped malformed request ({type(error).__name__})', flush=True)
             continue
 
-    write(requests_file, requests)
+        handled.add(path.stem)
+        if greedy_users.get(sender, 0) > GREEDY_COUNTER:
+            continue
+        greedy_users.setdefault(sender, 1)
+        if compinfo in requests:
+            greedy_users[sender] += 1
+            request = requests[compinfo]
+            request['reqt'] += 1
+            request['reql'] = max(request['reql'], date)
+        else:
+            package = compinfo.split('/')[0]
+            requests[compinfo] = {
+                'name': name, 'reqt': 1, 'reql': date,
+                'hash': sha1(compinfo.encode()).hexdigest(),
+                'urls': [url.format(package) for url in stores],
+            }
+        changed = True
+    if changed:
+        write(paths['requests'], requests)
+    return handled
 
 
 if __name__ == '__main__':
     parser = create_parser()
     args = parser.parse_args()
+    if args.receipts and not (args.acknowledge or (args.dump and args.parse)):
+        parser.error('--receipts requires --acknowledge or both -d and -p')
+    if args.acknowledge and (not args.receipts or args.dump or args.parse):
+        parser.error('--acknowledge requires --receipts and runs separately from -d and -p')
 
-    if args.dump:
-        dump_emails(
-            host=args.host,
-            port=args.port,
-            username=args.username,
-            password=args.password,
-            local=args.local,
-            remote=args.remote,
-        )
-    
+    receipts = set(args.receipts.read_text().splitlines()) if args.receipts else set()
+    files = None
+    mailbox = dict(host=args.host, port=args.port, username=args.username, password=args.password,
+                   local=args.local, remote=args.remote)
+    if args.dump or args.acknowledge:
+        files = dump_emails(**mailbox, unread=args.unread or args.parse,
+                            receipts=receipts, acknowledge=args.acknowledge)
     if args.parse:
-        parse_emails(
-            local=args.local
-        )
+        handled = parse_emails(args.local, files)
+        if args.dump and handled and not args.receipts and not args.unread:
+            dump_emails(**mailbox, receipts=handled, acknowledge=True)
+        if args.receipts and handled:
+            args.receipts.write_text(''.join(f'{key}\n' for key in sorted(receipts | handled)))

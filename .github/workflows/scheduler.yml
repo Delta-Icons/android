@@ -1,0 +1,21 @@
+name: Scheduler
+run-name: scheduler @ ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 * * *'
+
+permissions:
+  actions: write
+
+jobs:
+  nightly:
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'Delta-Icons'
+    name: Trigger Nightly Build
+    runs-on: ubuntu-slim
+    steps:
+    - name: Dispatch Build
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f mode=nightly
