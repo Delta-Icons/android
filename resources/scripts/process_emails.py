@@ -6,7 +6,7 @@ from re import compile, search, IGNORECASE
 from base64 import urlsafe_b64decode
 from datetime import datetime
 from hashlib import sha1, sha256
-from imaplib import IMAP4_SSL
+from imaplib import IMAP4_SSL, ParseFlags
 from io import BytesIO
 from os import environ
 from pathlib import Path
@@ -81,12 +81,30 @@ def checked(response):
     return data
 
 
+def mark_read(mail, uid):
+    result = mail.uid('STORE', uid, '+FLAGS.SILENT', r'(\Seen)')
+    if result[0] != 'NO':
+        checked(result)
+        return True
+
+    # Fetching a header without PEEK also sets the Seen flag on a writable mailbox.
+    result = mail.uid('FETCH', uid, '(BODY[HEADER.FIELDS (DATE)])')
+    if result[0] == 'NO':
+        return False
+    checked(result)
+    result = mail.uid('FETCH', uid, '(FLAGS)')
+    if result[0] == 'NO':
+        return False
+    return any(b'\\Seen' in ParseFlags(row) for row in checked(result) if isinstance(row, bytes))
+
+
 def dump_emails(host=HOST, port=PORT, username=None, password=None, local=LOCAL,
                 remote=REMOTE, unread=False, receipts=(), acknowledge=False):
     if not username or not password:
         raise ValueError('IMAP username and password are required')
 
     files = []
+    unconfirmed = 0
     folder = Path(local)
     if not acknowledge:
         folder.mkdir(parents=True, exist_ok=True)
@@ -102,8 +120,8 @@ def dump_emails(host=HOST, port=PORT, username=None, password=None, local=LOCAL,
         for uid in uids:
             receipt = sha256(namespace + b'\0' + uid).hexdigest()
             if receipt in receipts:
-                if acknowledge:
-                    checked(mail.uid('STORE', uid, '+FLAGS.SILENT', r'(\Seen)'))
+                if acknowledge and not mark_read(mail, uid):
+                    unconfirmed += 1
                 continue
             if acknowledge:
                 continue
@@ -114,8 +132,12 @@ def dump_emails(host=HOST, port=PORT, username=None, password=None, local=LOCAL,
             path = folder / f'{receipt}.eml'
             path.write_bytes(body)
             files.append(path)
-            if not unread:
-                checked(mail.uid('STORE', uid, '+FLAGS.SILENT', r'(\Seen)'))
+            if not unread and not mark_read(mail, uid):
+                raise RuntimeError('IMAP server did not confirm the read flag')
+    if unconfirmed:
+        warning = '::warning::' if environ.get('GITHUB_ACTIONS') == 'true' else 'Warning: '
+        print(f'{warning}Read flag unconfirmed for {unconfirmed} processed messages. '
+              'Unread messages will be retried on the next acknowledgement.')
     return files
 
 

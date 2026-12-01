@@ -89,6 +89,35 @@ class MailTests(unittest.TestCase):
         self.invoke('--acknowledge')
         self.assertEqual(set(self.unseen), {b'12', b'13'})
 
+    def test_store_refusal_falls_back_and_retries_only_unconfirmed_mail(self):
+        self.unseen = {b'1': message('org.one/.Main'), b'2': message('org.two/.Main'),
+                       b'3': message('org.three/.Main')}
+        self.invoke('-d', '-p')
+        committed = self.requests.read_bytes()
+
+        def refused(command, *args):
+            if command == 'STORE' and args[0] != b'3':
+                return 'NO', [b'private server diagnostic']
+            if command == 'FETCH' and args[1] == '(BODY[HEADER.FIELDS (DATE)])':
+                if args[0] == b'1':
+                    del self.unseen[b'1']
+                return 'OK', []
+            if command == 'FETCH' and args[1] == '(FLAGS)':
+                flags = b'' if args[0] in self.unseen else b'\\Seen'
+                return 'OK', [b'1 (FLAGS (' + flags + b') UID ' + args[0] + b')']
+            return self.uid(command, *args)
+
+        self.mail.uid.side_effect = refused
+        log = self.invoke('--acknowledge')
+        self.assertIn('unconfirmed for 1', log)
+        self.assertNotIn('private server diagnostic', log)
+        self.assertEqual(set(self.unseen), {b'2'})
+        self.mail.uid.side_effect = self.uid
+        self.invoke('-d', '-p')
+        self.invoke('--acknowledge')
+        self.assertFalse(self.unseen)
+        self.assertEqual(self.requests.read_bytes(), committed)
+
     def test_empty_mailbox_expires_old_requests(self):
         self.requests.write_text(yaml.safe_dump({'org.old/.Main': {
             'reqt': 1, 'reql': datetime.now() - timedelta(days=91)}}))
