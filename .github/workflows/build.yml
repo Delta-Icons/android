@@ -255,7 +255,9 @@ jobs:
       actions: write
       issues: write
     env:
-      token: ${{ secrets.PA_TOKEN || github.token }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_0: '!gh auth git-credential'
       RELEASE: ${{ needs.prepare.outputs.release }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -263,7 +265,7 @@ jobs:
       uses: actions/checkout@v7.0.1
       with:
         ref: ${{ github.sha }}
-        token: ${{ env.token }}
+        persist-credentials: false
         sparse-checkout: ${{ needs.prepare.outputs.mode == 'nightly' && 'resources/scripts/ci' || '' }}
 
     - name: Download diff
@@ -288,13 +290,15 @@ jobs:
     - name: Publish nightly GitHub release
       if: needs.prepare.outputs.mode == 'nightly'
       env:
-        GH_TOKEN: ${{ env.token }}
+        GH_TOKEN: ${{ secrets.PA_TOKEN || github.token }}
         VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
         SOURCE_SHA: ${{ github.sha }}
       run: python3 resources/scripts/ci/build.py publish-nightly
 
     - name: Push release commit
       if: needs.prepare.outputs.publish == 'true'
+      env:
+        GH_TOKEN: ${{ secrets.PA_TOKEN || github.token }}
       run: python3 resources/scripts/ci/build.py push-release
 
     - name: Create GitHub release
@@ -310,6 +314,8 @@ jobs:
 
     - name: Cleanup released icons
       if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.release != 'beta'
+      env:
+        GH_TOKEN: ${{ secrets.PA_TOKEN || github.token }}
       run: python3 resources/scripts/ci/build.py cleanup
 
     - name: Upload AAB to Google Play beta channel
@@ -351,21 +357,19 @@ jobs:
       actions: write
       issues: write
       contents: read
-    env:
-      token: ${{ secrets.PA_TOKEN || github.token }}
     steps:
     - name: Update requests
       uses: benc-uk/workflow-dispatch@v1.3.3
       with:
         repo: ${{ github.repository }}
         workflow: update_requests.yml
-        token: ${{ env.token }}
+        token: ${{ github.token }}
 
     - name: Update website
       if: needs.prepare.outputs.release != 'beta'
       uses: benc-uk/workflow-dispatch@v1.3.3
       with:
-        token: ${{ env.token }}
+        token: ${{ secrets.PA_TOKEN || github.token }}
         repo: ${{ env.website_repo }}
         workflow: deploy.yml
 
@@ -377,7 +381,7 @@ jobs:
         title: ${{ needs.prepare.outputs.version_name }}
         state: closed
       env:
-        GITHUB_TOKEN: ${{ env.token }}
+        GITHUB_TOKEN: ${{ github.token }}
 
     - name: Open new milestone
       if: needs.prepare.outputs.release != 'beta'
@@ -388,7 +392,7 @@ jobs:
         state: open
         due_on: ${{ needs.prepare.outputs.due_on }}
       env:
-        GITHUB_TOKEN: ${{ env.token }}
+        GITHUB_TOKEN: ${{ github.token }}
 
   cleanup:
     name: Cleanup
