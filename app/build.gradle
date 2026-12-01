@@ -16,8 +16,8 @@ android {
 		applicationId "website.leifs.delta"
 		minSdkVersion rootProject.ext.MinSdk
 		targetSdkVersion rootProject.ext.TargetSdk
-		versionCode 22220200
-		versionName "2.22.0-beta.2"
+		versionCode 22220300
+		versionName "2.22.0"
 		multiDexEnabled true
 
 		// Naming app bundles
