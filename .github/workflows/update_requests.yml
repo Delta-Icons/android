@@ -45,7 +45,7 @@ jobs:
         EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
         EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         EMAIL_FOLDER: ${{ secrets.EMAIL_FOLDER }}
-      run: python process_emails.py -p -d --receipts ../../contribs/request-receipts.txt
+      run: python process_emails.py -p -d --receipts ci/request-receipts.txt
 
     - name: Update requests
       run: python process_requests.py -qu
@@ -59,11 +59,11 @@ jobs:
         GIT_CONFIG_VALUE_0: '!gh auth git-credential'
       with:
         commit_message: Update requests.yml
-        file_pattern: contribs/requests.yml contribs/request-receipts.txt
+        file_pattern: contribs/requests.yml resources/scripts/ci/request-receipts.txt
 
     - name: Mark committed emails as read
       env:
         EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
         EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         EMAIL_FOLDER: ${{ secrets.EMAIL_FOLDER }}
-      run: python process_emails.py --acknowledge --receipts ../../contribs/request-receipts.txt
+      run: python process_emails.py --acknowledge --receipts ci/request-receipts.txt
