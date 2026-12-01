@@ -3,6 +3,7 @@ run-name: build ${{ inputs.mode || 'foss' }} @ ${{ github.sha }}
 
 concurrency:
   group: delta
+  queue: max
 
 permissions:
   contents: read
@@ -137,7 +138,7 @@ jobs:
         name: diff
         path: ${{ runner.temp }}/diff/
         if-no-files-found: error
-        retention-days: 1
+        retention-days: ${{ env.BUILD_MODE == 'release' && 30 || 1 }}
         compression-level: 0
 
   build:
@@ -209,7 +210,10 @@ jobs:
       uses: actions/upload-artifact@v7.0.2
       with:
         name: delta-${{ matrix.label }}-${{ env.VERSION }}
-        path: dist/
+        path: |
+          dist/delta-*.apk
+          dist/delta-*.aab
+          dist/mapping/playRelease/mapping.txt
         if-no-files-found: error
         retention-days: ${{ needs.prepare.outputs.mode == 'release' && 30 || 10 }}
         compression-level: 0
@@ -321,16 +325,13 @@ jobs:
         whatsNewDirectory: ${{ runner.temp }}/diff/changelog
         inAppUpdatePriority: 5
 
-    - name: Update requests
-      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization
-      uses: benc-uk/workflow-dispatch@v1.3.3
-      with:
-        repo: ${{ github.repository }}
-        workflow: update_requests.yml
-        token: ${{ env.token }}
-
+  promote_play:
+    name: Promote Google Play release
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.publish == 'true' && github.repository_owner == needs.prepare.outputs.organization && needs.prepare.outputs.release != 'beta'
+    runs-on: ubuntu-26.04
+    steps:
     - name: Promote Google Play beta to production
-      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
       uses: kevin-david/promote-play-release@v1.2.0
       with:
         service-account-json-raw: ${{ secrets.SERVICE_ACCOUNT }}
@@ -338,8 +339,30 @@ jobs:
         inapp-update-priority: 5
         user-fraction: 1.0
 
+  post_release:
+    name: Update release metadata
+    needs: [prepare, publish, promote_play]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      needs.prepare.outputs.publish == 'true' && github.repository_owner == needs.prepare.outputs.organization &&
+      (needs.promote_play.result == 'success' || needs.prepare.outputs.release == 'beta')
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+      issues: write
+      contents: read
+    env:
+      token: ${{ secrets.PA_TOKEN || github.token }}
+    steps:
+    - name: Update requests
+      uses: benc-uk/workflow-dispatch@v1.3.3
+      with:
+        repo: ${{ github.repository }}
+        workflow: update_requests.yml
+        token: ${{ env.token }}
+
     - name: Update website
-      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      if: needs.prepare.outputs.release != 'beta'
       uses: benc-uk/workflow-dispatch@v1.3.3
       with:
         token: ${{ env.token }}
@@ -347,7 +370,7 @@ jobs:
         workflow: deploy.yml
 
     - name: Close current milestone
-      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      if: needs.prepare.outputs.release != 'beta'
       uses: oinume/create-scheduled-milestone-action@v1.3.1
       continue-on-error: true
       with:
@@ -357,7 +380,7 @@ jobs:
         GITHUB_TOKEN: ${{ env.token }}
 
     - name: Open new milestone
-      if: needs.prepare.outputs.publish == 'true' && github.repository_owner == env.organization && needs.prepare.outputs.release != 'beta'
+      if: needs.prepare.outputs.release != 'beta'
       uses: oinume/create-scheduled-milestone-action@v1.3.1
       continue-on-error: true
       with:
@@ -369,10 +392,12 @@ jobs:
 
   cleanup:
     name: Cleanup
-    needs: [prepare, build, publish, upload_vps]
+    needs: [prepare, build, publish, promote_play, post_release, upload_vps]
     if: >-
       !cancelled() && needs.prepare.outputs.diff_id != '' && needs.build.result == 'success' &&
-      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped') &&
+      (needs.promote_play.result == 'success' || needs.promote_play.result == 'skipped') &&
+      (needs.post_release.result == 'success' || needs.post_release.result == 'skipped')
     runs-on: ubuntu-slim
     continue-on-error: true
     permissions:

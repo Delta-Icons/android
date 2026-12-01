@@ -406,7 +406,7 @@ The rest of the things are more or less obvious like moving drawable names betwe
 
 ## Docker
 
-Run `docker compose up --rm --build` from the repository root. The APK is saved to `out/delta-foss-<unixtime>.apk`.
+Run `docker compose run --rm --build delta-build` from the repository root. The build processes pending icons from `contribs/` inside the container and saves the APK to `out/delta-foss-<unixtime>.apk`.
 
 ## GitHub Actions
 

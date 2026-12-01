@@ -3,6 +3,7 @@ run-name: requests @ ${{ github.sha }}
 
 concurrency:
   group: delta
+  queue: max
 
 permissions:
   contents: write

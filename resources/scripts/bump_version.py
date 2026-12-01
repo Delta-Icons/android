@@ -13,11 +13,15 @@ from shared import paths
 
 PATH = join(paths['root'], 'app/build.gradle')
 
+# Keep the structured codes above the legacy date-based nightly codes.
+VERSION_CODE_OFFSET = 20_000_000
+
+
 def release_code(version):
     beta = int(version.prerelease.removeprefix('beta').lstrip('.')) if version.prerelease else 0
     if version.minor > 99 or version.patch > 9 or beta > 9:
         raise ValueError('versionCode supports minor 0..99, patch 0..9 and beta 0..9')
-    return int(f'{version.major}{version.minor:02}{version.patch}{beta}00')
+    return VERSION_CODE_OFFSET + int(f'{version.major}{version.minor:02}{version.patch}{beta}00')
 
 
 def create_parser():
@@ -77,8 +81,9 @@ def bump_version():
             else:
                 match args.release:
                     case 'promote':
-                        if version_name.prerelease:
-                            version_name = version_name.bump_prerelease(token='beta')
+                        if not version_name.prerelease:
+                            parser.error('promote requires a beta version')
+                        version_name = version_name.bump_prerelease(token='beta')
                     case 'major': version_name = version_name.bump_major()
                     case 'minor': version_name = version_name.bump_minor()
                     case 'patch': version_name = version_name.bump_patch()
@@ -91,8 +96,6 @@ def bump_version():
                 except ValueError as error:
                     parser.error(str(error))
 
-                if args.release == 'promote' and not version_name.prerelease:
-                    version_code = base_code
                 if version_code <= args.last_nightly_code:
                     parser.error('release must be newer than the published nightly')
                 if args.release == 'promote':

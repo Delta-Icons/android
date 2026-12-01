@@ -64,7 +64,12 @@ def nightly_code():
         sys.exit(result.stderr.strip() or f"gh api failed with exit code {result.returncode}")
     title = result.stdout.rstrip("\n")
     if title == "Delta Nightly":
-        return 0
+        assets = output("gh", "release", "view", "nightly", "--repo", env["GITHUB_REPOSITORY"],
+                        "--json", "assets", "--jq", ".assets[].name")
+        codes = re.findall(r"^delta-nightly-([0-9]+)\.apk$", assets, re.MULTILINE)
+        if not codes:
+            sys.exit("Cannot determine the legacy nightly versionCode from its APK filename")
+        return max(map(int, codes))
     match = re.fullmatch(r"Delta Nightly #([1-9][0-9]{0,9})", title)
     if not match:
         sys.exit(f"Unexpected nightly release title: {title}")
@@ -128,10 +133,12 @@ def configure_git():
     run("git", "config", "user.email", "github-actions[bot]@users.noreply.github.com")
 
 
-def commit(message):
+def commit(message, *, date=None):
     actor = env["GITHUB_ACTOR"]
-    run("git", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message,
-        "-m", f"Co-authored-by: {actor} <{actor}@users.noreply.github.com>")
+    dates = {"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else {}
+    subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message,
+                    "-m", f"Co-authored-by: {actor} <{actor}@users.noreply.github.com>"],
+                   env={**env, **dates}, check=True)
 
 
 def snapshot():
@@ -229,7 +236,13 @@ def publish_nightly():
 
 
 def push_release():
-    run("git", "push", "origin", "HEAD:" + env["GITHUB_REF"])
+    ref = env["GITHUB_REF"]
+    run("git", "fetch", "--no-tags", "origin", ref)
+    included = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"])
+    if included.returncode == 1:
+        run("git", "push", "origin", "HEAD:" + ref)
+    else:
+        included.check_returncode()
 
 
 def cleanup():
@@ -242,7 +255,8 @@ def cleanup():
     run("git", "add", "--", *files)
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"])
     if diff.returncode == 1:
-        commit(f"Cleanup: {env['VERSION']}")
+        # A retry must produce the same commit even after the branch has advanced.
+        commit(f"Cleanup: {env['VERSION']}", date=output("git", "show", "-s", "--format=%cI", "HEAD"))
         push_release()
     else:
         diff.check_returncode()

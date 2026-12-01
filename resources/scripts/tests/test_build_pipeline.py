@@ -34,6 +34,27 @@ def shell(script, directory, **variables):
 
 
 class BuildPipelineTests(unittest.TestCase):
+    def test_icon_count_updates_all_dashboards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / 'resources/scripts'
+            scripts.mkdir(parents=True)
+            for name in ('count_icons.py', 'shared.py'):
+                shutil.copyfile(ROOT / 'resources/scripts' / name, scripts / name)
+            drawable = root / 'app/src/main/res/xml/drawable.xml'
+            drawable.parent.mkdir(parents=True)
+            drawable.write_text('<resources>\n\t<category title="System" />\n'
+                                '\t<item drawable="clock" />\n</resources>')
+            dashboards = []
+            for flavor in ('play', 'foss', 'nightly'):
+                path = root / f'app/src/{flavor}/java/website/leifs/delta/applications/CandyBar.java'
+                path.parent.mkdir(parents=True)
+                path.write_text('configuration.setCustomIconsCount(0);')
+                dashboards.append(path)
+            subprocess.run([sys.executable, scripts / 'count_icons.py', '-w'], check=True, capture_output=True)
+            for path in dashboards:
+                self.assertIn('setCustomIconsCount(1)', path.read_text())
+
     def test_dynamic_clock_preserves_static_icon_and_installs_template(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -80,9 +101,9 @@ class BuildPipelineTests(unittest.TestCase):
                     shutil.copyfile(ROOT / 'resources/scripts' / name, scripts / name)
                 gradle = root / 'app/build.gradle'
                 gradle.parent.mkdir()
-                gradle.write_text('versionCode 2220200\nversionName "2.22.0-beta.2"\n')
+                gradle.write_text('versionCode 22220200\nversionName "2.22.0-beta.2"\n')
                 gh = root / 'gh'
-                gh.write_text('#!/bin/sh\necho "Delta Nightly #2220208"\n')
+                gh.write_text('#!/bin/sh\necho "Delta Nightly #22220208"\n')
                 gh.chmod(0o755)
                 output = root / 'output'
                 environment = root / 'environment'
@@ -103,13 +124,13 @@ class BuildPipelineTests(unittest.TestCase):
                     self.assertEqual(values['version'], 'v2.22.1')
                     self.assertIn('versionName "2.22.1"', gradle.read_text())
                 else:
-                    self.assertEqual(values['version_code'], '2220209')
+                    self.assertEqual(values['version_code'], '22220209')
                     self.assertRegex(values['version_name'], r'^2\.22\.0-nightly\.\d{8}$')
                     self.assertIn('versionName "2.22.0-beta.2"', gradle.read_text())
 
     def test_nightly_publication_uses_the_release_title(self):
-        for title in ('missing', 'Delta Nightly', 'Delta Nightly #2220208',
-                      'Delta Nightly #2220210', 'bad title', 'api error'):
+        for title in ('missing', 'Delta Nightly', 'Delta Nightly #22220208',
+                      'Delta Nightly #22220210', 'bad title', 'api error'):
             with self.subTest(title=title), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 gh = root / 'gh'
@@ -123,7 +144,9 @@ class BuildPipelineTests(unittest.TestCase):
                     '    if title == "missing": sys.exit("gh: Not Found (HTTP 404)")\n'
                     '    if title == "api error": sys.exit("gh: Forbidden (HTTP 403)")\n'
                     '    print(title)\n'
-                    'elif args[:2] == ["release", "view"]: print("delta-nightly-2220208.apk")\n'
+                    'elif args[:2] == ["release", "view"]:\n'
+                    '    code = 20483132 if os.environ["TITLE"] == "Delta Nightly" else 22220208\n'
+                    '    print(f"delta-nightly-{code}.apk")\n'
                 )
                 gh.chmod(0o755)
                 git = root / 'git'
@@ -132,26 +155,27 @@ class BuildPipelineTests(unittest.TestCase):
                 result = shell(
                     step('publish', 'Publish nightly GitHub release')['run'], root,
                     PATH=str(root) + os.pathsep + os.environ['PATH'],
-                    TITLE=title, GITHUB_REPOSITORY='test/icons', SOURCE_SHA='base', VERSION_CODE='2220209',
+                    TITLE=title, GITHUB_REPOSITORY='test/icons', SOURCE_SHA='base', VERSION_CODE='22220209',
                 )
                 calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
-                if title in ('bad title', 'api error', 'Delta Nightly #2220210'):
+                if title in ('bad title', 'api error', 'Delta Nightly #22220210'):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(len(calls), 1)
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 operation = 'create' if title == 'missing' else 'edit'
                 update = next(call for call in calls if call[:2] == ['release', operation])
-                self.assertEqual(update[update.index('--title') + 1], 'Delta Nightly #2220209')
+                self.assertEqual(update[update.index('--title') + 1], 'Delta Nightly #22220209')
                 if title == 'missing':
-                    self.assertIn('delta-nightly-2220209.apk', update)
+                    self.assertIn('delta-nightly-22220209.apk', update)
                 else:
                     upload = next(call for call in calls if call[:2] == ['release', 'upload'])
-                    self.assertIn('delta-nightly-2220209.apk', upload)
+                    self.assertIn('delta-nightly-22220209.apk', upload)
                     self.assertEqual((root / 'git-call').read_text().strip(),
                                      'push --force origin base:refs/tags/nightly')
                     delete = next(call for call in calls if call[:2] == ['release', 'delete-asset'])
-                    self.assertIn('delta-nightly-2220208.apk', delete)
+                    old_code = 20483132 if title == 'Delta Nightly' else 22220208
+                    self.assertIn(f'delta-nightly-{old_code}.apk', delete)
 
     def test_build_selection_and_publication(self):
         cases = (
@@ -206,7 +230,7 @@ class BuildPipelineTests(unittest.TestCase):
                 result = shell(
                     step('prepare', 'Create changelog')['run'], root,
                     BUILD_MODE='release', RELEASE=release, version_code='12300',
-                    RUNNER_TEMP=str(root / 'runner'), CHANGELOG=b64encode(b'Extra changes').decode(),
+                    RUNNER_TEMP=str(root / 'runner'), CHANGELOG=b64encode(b'Calendar & Clock <beta>').decode(),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 metadata = (root / 'metadata/en-US/changelogs/12300.txt').read_text()
@@ -214,7 +238,9 @@ class BuildPipelineTests(unittest.TestCase):
                 if release == 'beta':
                     self.assertIn('Full changelog', metadata)
                 else:
-                    self.assertIn('Extra changes', metadata)
+                    self.assertIn('Calendar & Clock <beta>', metadata)
+                    entries = ET.parse(root / 'app/src/main/res/values/changelog.xml').findall('.//item')
+                    self.assertIn('Calendar & Clock <beta>', [item.text for item in entries])
 
     def test_bundle_restores_generated_and_deleted_files_in_shallow_checkout(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
@@ -268,6 +294,47 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertEqual((checkout / 'resources/vectors/new.svg').read_text(), '<svg/>')
             self.assertFalse((checkout / 'contribs/remove.png').exists())
 
+    def test_publish_retry_preserves_remote_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / 'checkout'
+            subprocess.run(['git', 'init', '--bare', str(root / 'origin')], check=True, capture_output=True)
+            subprocess.run(['git', 'init', '-b', 'main', str(repo)], check=True, capture_output=True)
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=repo, text=True).strip()
+
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.org')
+            git('config', 'commit.gpgsign', 'false')
+            git('remote', 'add', 'origin', str(root / 'origin'))
+            for folder in ('app/src/main/res/xml', 'app/src/main/assets'):
+                (repo / folder).mkdir(parents=True)
+                (repo / folder / 'drawable.xml').write_text('<category title="New" />\n<item drawable="one" />\n')
+            git('add', 'app')
+            git('commit', '-m', 'Base')
+            git('push', 'origin', 'main')
+            git('commit', '--allow-empty', '-m', 'Release')
+            release = git('rev-parse', 'HEAD')
+
+            def publish(name, **env):
+                return shell(step('publish', name)['run'], repo, GITHUB_REF='refs/heads/main',
+                             GITHUB_ACTOR='test', VERSION='v1', **env)
+
+            for date in ('2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'):
+                git('checkout', '--detach', release)
+                result = publish('Push release commit')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = publish('Cleanup released icons', GIT_COMMITTER_DATE=date)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if date.startswith('2026-01-01'):
+                    cleanup = git('rev-parse', 'HEAD')
+                    git('commit', '--allow-empty', '-m', 'Later change')
+                    git('push', 'origin', 'HEAD:refs/heads/main')
+                    later = git('rev-parse', 'HEAD')
+            self.assertEqual(git('rev-parse', 'HEAD'), cleanup)
+            self.assertEqual(git('ls-remote', 'origin', 'refs/heads/main').split()[0], later)
+
     def test_release_outputs_include_aab_and_mapping_only_when_publishing_play(self):
         for flavor, label, publish in (
             ('play', 'gplay', 'false'), ('play', 'gplay', 'true'),
@@ -303,6 +370,13 @@ class BuildPipelineTests(unittest.TestCase):
                 self.assertEqual((root / 'dist/delta-gplay-v1.2.3.aab').exists(), bundle)
                 self.assertEqual((root / 'dist/mapping/playRelease/mapping.txt').exists(), bundle)
                 self.assertFalse(list((root / 'dist').glob('*unsigned*.apk')))
+                (root / 'dist/signingKey.jks').touch()
+                patterns = step('build', 'Upload build outputs')['with']['path'].splitlines()
+                uploaded = {path.name for pattern in patterns for path in root.glob(pattern)}
+                expected = {f'delta-{label}-v1.2.3.apk'}
+                if bundle:
+                    expected.update({'delta-gplay-v1.2.3.aab', 'mapping.txt'})
+                self.assertEqual(uploaded, expected)
 
 
 if __name__ == '__main__':

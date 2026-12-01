@@ -18,3 +18,13 @@ resources/scripts/*
 !resources/scripts/ci/
 resources/scripts/ci/*
 !resources/scripts/ci/foss-dev.p12
+!contribs/
+!contribs/**
+!resources/vectors/
+!resources/vectors/**
+!resources/scripts/count_icons.py
+!resources/scripts/process_icons.py
+!resources/scripts/process_requests.py
+!resources/scripts/shared.py
+!resources/scripts/requirements.txt
+!resources/scripts/ci/build.py

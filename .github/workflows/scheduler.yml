@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   nightly:
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'Delta-Icons'
     name: Trigger Nightly Build
     runs-on: ubuntu-slim
     steps:

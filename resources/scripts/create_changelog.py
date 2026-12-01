@@ -4,7 +4,6 @@ import xml.etree.ElementTree as ET
 
 from argparse import ArgumentParser
 from base64 import b64decode
-from html import unescape
 from re import sub
 
 from count_icons import count_icons
@@ -89,8 +88,6 @@ def main():
     tree = tree.getroot()
 
     xml = ET.tostring(tree, encoding='unicode', xml_declaration=True, short_empty_elements=False)
-
-    xml = unescape(sub(r"(\w+)='(.*?)'", r'\1="\2"', xml))
 
     if args.print: print(xml)
 
