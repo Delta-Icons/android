@@ -1,4 +1,4 @@
-name: Check for Conflicts
+name: Conflicts Checker
 run-name: conflicts @ ${{ github.sha }}
 
 concurrency:
@@ -22,7 +22,7 @@ env:
 jobs:
   build:
     name: Check for Conflicts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     defaults:
       run:
         working-directory: resources/scripts
