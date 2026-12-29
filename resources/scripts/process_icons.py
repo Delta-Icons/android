@@ -166,15 +166,22 @@ def parse_icons(icons_yml, root_drawable):
     entries = []
     errors = dict()
     resolved_alts = {}
+    reserved = set(icons_yml)
+    for value in icons_yml.values():
+        if isinstance(value, dict):
+            action, target, _ = parse_action(value.get('action', 'add'))
+            if action == 'rename':
+                reserved.add(target)
 
     def next_alt(base_name):
         # Shared by _alt_x and rebrand so entries in one run never pick the same number.
         if base_name not in resolved_alts:
             resolved_alts[base_name] = max_alt_number(base_name, root_drawable)
-        resolved_alts[base_name] += 1
-        while exists_in_dst(f'{base_name}_alt_{resolved_alts[base_name]}'):
+        while True:
             resolved_alts[base_name] += 1
-        return f'{base_name}_alt_{resolved_alts[base_name]}'
+            candidate = f'{base_name}_alt_{resolved_alts[base_name]}'
+            if candidate not in reserved and not exists_in_dst(candidate):
+                return candidate
 
     categories = [
         x.get('title')
