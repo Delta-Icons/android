@@ -151,10 +151,37 @@ def remove_images(name):
             print(f"  {color(f'– {relpath(path)}', 'red')}")
 
 
+def max_alt_number(base_name, root_drawable):
+    pattern = re.compile(rf'{re.escape(base_name)}_alt_(\d+)')
+    numbers = [
+        int(match.group(1))
+        for cat in root_drawable.findall('category')
+        for item in cat.findall('item')
+        if (match := pattern.fullmatch(item.get('drawable', '')))
+    ]
+    return max(numbers, default=0)
+
+
 def parse_icons(icons_yml, root_drawable):
     entries = []
     errors = dict()
     resolved_alts = {}
+    reserved = set(icons_yml)
+    for value in icons_yml.values():
+        if isinstance(value, dict):
+            action, target, _ = parse_action(value.get('action', 'add'))
+            if action == 'rename':
+                reserved.add(target)
+
+    def next_alt(base_name):
+        # Shared by _alt_x and rebrand so entries in one run never pick the same number.
+        if base_name not in resolved_alts:
+            resolved_alts[base_name] = max_alt_number(base_name, root_drawable)
+        while True:
+            resolved_alts[base_name] += 1
+            candidate = f'{base_name}_alt_{resolved_alts[base_name]}'
+            if candidate not in reserved and not exists_in_dst(candidate):
+                return candidate
 
     categories = [
         x.get('title')
@@ -172,21 +199,8 @@ def parse_icons(icons_yml, root_drawable):
         original_key = None
         alt_x_match = PATTERN_ALT_X.fullmatch(key)
         if alt_x_match:
-            base_name = alt_x_match.group(1)
-            if base_name not in resolved_alts:
-                max_alt = 0
-                for cat in root_drawable.findall('category'):
-                    for item in cat.findall('item'):
-                        d = item.get('drawable', '')
-                        if d.startswith(base_name + '_alt_'):
-                            try:
-                                max_alt = max(max_alt, int(d.rsplit('_', 1)[1]))
-                            except ValueError:
-                                pass
-                resolved_alts[base_name] = max_alt
-            resolved_alts[base_name] += 1
             original_key = key
-            key = f'{base_name}_alt_{resolved_alts[base_name]}'
+            key = next_alt(alt_x_match.group(1))
 
         action = 'add'
         rename = None
@@ -273,6 +287,7 @@ def parse_icons(icons_yml, root_drawable):
             'action': action,
             'rename': rename,
             'original': original_key,
+            'alt': next_alt(key) if action == 'rebrand' else None,
         }))
 
     if errors:
@@ -390,16 +405,8 @@ def main():
                     for entry in removed_appfilter:
                         print(f"  {color(f'– {entry}', 'red')}")
             case 'rebrand':
-                counter = 1
-                targets = []
-                for item in root_appfilter.findall('item'):
-                    if item.get('drawable') == drawable:
-                        targets.append(item)
-                    if item.get('drawable').startswith(drawable + '_alt_'):
-                        alt_num = int(re.split(r'_', item.get('drawable'))[-1]) + 1
-                        if alt_num > counter:
-                            counter = alt_num
-                new_name = f'{drawable}_alt_{counter}'
+                new_name = values['alt']
+                targets = [item for item in root_appfilter.findall('item') if item.get('drawable') == drawable]
                 if values['compinfos']:
                     for target in targets:
                         renamed_appfilter.append((ET.tostring(target).decode().strip(), new_name))
